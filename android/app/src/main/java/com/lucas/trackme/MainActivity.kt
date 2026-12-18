@@ -9,6 +9,8 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -42,6 +44,10 @@ class MainActivity : Activity() {
     private lateinit var linkT: TextView
     private lateinit var modeT: TextView
     private lateinit var toggle: Button
+    private lateinit var statusCard: LinearLayout
+    private lateinit var statusT: TextView
+    private val tick = Handler(Looper.getMainLooper())
+    private val poll = object : Runnable { override fun run() { showStatus(); tick.postDelayed(this, 2000) } }
 
     private fun dp(v: Int) = Ui.dp(this, v)
     private fun running() = prefs.getBoolean("running", false)
@@ -84,6 +90,10 @@ class MainActivity : Activity() {
         }
         linkCard = card("Link para acompanhar", linkT, share)
         root.addView(linkCard)
+
+        statusT = text("", 13f)
+        statusCard = card("Estado", statusT)
+        root.addView(statusCard)
 
         toggle = Button(this).apply {
             isAllCaps = false; textSize = 18f; typeface = Typeface.DEFAULT_BOLD; setPadding(dp(16), dp(14), dp(16), dp(18))
@@ -133,6 +143,24 @@ class MainActivity : Activity() {
         paint(selected.coerceAtLeast(0))
         items.forEachIndexed { i, v -> v.setOnClickListener { paint(i); onPick(i) }; row.addView(v) }
         return row
+    }
+
+    override fun onResume() { super.onResume(); poll.run() }
+    override fun onPause() { super.onPause(); tick.removeCallbacks(poll) }
+
+    private fun ago(ms: Long) = ((System.currentTimeMillis() - ms) / 1000).let { if (it < 90) "${it}s" else "${it / 60} min" }
+
+    private fun showStatus() {
+        statusCard.visibility = if (running()) View.VISIBLE else View.GONE
+        if (!running()) return
+        val fix = prefs.getLong("st_fix", 0); val up = prefs.getLong("st_up", 0)
+        val err = prefs.getString("st_err", null); val q = prefs.getInt("st_q", 0)
+        statusT.text = buildString {
+            append(if (fix == 0L) "GPS: aguardando sinal… (vá a céu aberto)" else "GPS: último ponto há ${ago(fix)}")
+            append(if (up == 0L) "\nEnvio: nenhum ainda" else "\nEnvio: ok há ${ago(up)}")
+            if (q > 0) append(" · $q na fila")
+            if (err != null) append("\nErro: $err")
+        }
     }
 
     private fun link() = "${prefs.getString("url", "")}/t/${prefs.getString("slug", "")}"
