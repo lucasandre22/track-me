@@ -14,8 +14,8 @@ html,body{margin:0;height:100%;background:var(--paper);color:var(--ink);
 /* the car: outer element is positioned by Leaflet, inner ones rotate / bob */
 .car-marker{transition:transform 1.2s linear}
 .leaflet-zoom-anim .car-marker{transition:transform .25s cubic-bezier(0,0,.25,1)}
-.car{position:relative;width:40px;height:72px;margin:-36px 0 0 -20px}
-.car .ring{position:absolute;left:50%;top:50%;width:70px;height:70px;margin:-35px 0 0 -35px;border-radius:50%;
+.car{position:relative}
+.car .ring{position:absolute;left:50%;top:var(--ry,50%);width:70px;height:70px;margin:-35px 0 0 -35px;border-radius:50%;
   border:2px solid var(--accent);opacity:0;animation:ping 2.4s ease-out infinite}
 .car .ring.b{animation-delay:1.2s}
 @keyframes ping{0%{transform:scale(.35);opacity:.7}100%{transform:scale(1.15);opacity:0}}
@@ -56,6 +56,8 @@ html,body{margin:0;height:100%;background:var(--paper);color:var(--ink);
 #center{position:absolute;right:12px;top:12px;z-index:1000;border:2px solid var(--ink);border-radius:8px;background:var(--paper);
   color:var(--ink);font:700 12px inherit;font-family:inherit;padding:7px 10px;box-shadow:3px 3px 0 var(--ink);cursor:pointer}
 #center[hidden]{display:none}
+body.track #road,body.track #sub,body.track #avgw{display:none}body.track #main{margin-bottom:2px}
+.trail{filter:drop-shadow(0 0 2px #fff)}
 @media (max-width:420px){.big{font-size:46px}#eta .big{font-size:28px}}
 @media (prefers-reduced-motion:reduce){.car *,.car{animation:none!important}.car-marker,#fill{transition:none}}
 </style></head><body>
@@ -64,7 +66,7 @@ html,body{margin:0;height:100%;background:var(--paper);color:var(--ink);
 <div id="panel">
   <div id="top"><span id="name">track-me</span><span id="status"><i id="dot"></i><span id="age">aguardando…</span></span></div>
   <div id="main">
-    <div><div class="big"><span id="spd">–</span><small>km/h</small></div><div class="lbl">velocidade · média <b id="avg">–</b> km/h</div></div>
+    <div><div class="big"><span id="spd">–</span><small>km/h</small></div><div class="lbl">velocidade<span id="avgw"> · média <b id="avg">–</b> km/h</span></div></div>
     <div id="eta"><div class="big" id="etat">–</div><div class="lbl" id="etas">chegada</div></div>
   </div>
   <div id="road"><div id="fill"></div></div>
@@ -79,22 +81,51 @@ L.control.zoom({position: 'topleft'}).addTo(map);
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
   {maxZoom: 19, attribution: '© OpenStreetMap'}).addTo(map);
 
-const CAR = `<svg viewBox="0 0 40 72">
-  <path class="lamp" d="M9 6 L2 -14 L18 -2Z M31 6 L38 -14 L22 -2Z" fill="#fff6b0" opacity=".75"/>
-  <rect x="2" y="12" width="6" height="14" rx="2" fill="#1d1b18"/><rect x="32" y="12" width="6" height="14" rx="2" fill="#1d1b18"/>
-  <rect x="2" y="46" width="6" height="14" rx="2" fill="#1d1b18"/><rect x="32" y="46" width="6" height="14" rx="2" fill="#1d1b18"/>
-  <path d="M20 2C11 2 6 7 6 16v40c0 9 5 14 14 14s14-5 14-14V16C34 7 29 2 20 2z" fill="#e4572e" stroke="#1d1b18" stroke-width="2.5"/>
-  <path d="M10 22c0-3 4-6 10-6s10 3 10 6l-2 8H12z" fill="#2b3a42"/>
-  <rect x="11" y="33" width="18" height="17" rx="3" fill="#f6f0e4" opacity=".9"/>
-  <path d="M12 54h16l1 6c-3 2-6 3-9 3s-6-1-9-3z" fill="#2b3a42"/>
-  <circle cx="11" cy="6" r="2.2" fill="#fff6b0"/><circle cx="29" cy="6" r="2.2" fill="#fff6b0"/></svg>`;
+const INK = '#1d1b18', PAPER = '#f6f0e4', ACC = '#e4572e';
+const ICON = {  // rot: turns with the heading; anchor: 'c' = centre on the fix, 'b' = tip of the shape on the fix
+  car: {w: 40, h: 72, rot: true, anchor: 'c', svg: `<svg viewBox="0 0 40 72">
+    <path class="lamp" d="M9 6 L2 -14 L18 -2Z M31 6 L38 -14 L22 -2Z" fill="#fff6b0" opacity=".75"/>
+    <rect x="2" y="12" width="6" height="14" rx="2" fill="${INK}"/><rect x="32" y="12" width="6" height="14" rx="2" fill="${INK}"/>
+    <rect x="2" y="46" width="6" height="14" rx="2" fill="${INK}"/><rect x="32" y="46" width="6" height="14" rx="2" fill="${INK}"/>
+    <path d="M20 2C11 2 6 7 6 16v40c0 9 5 14 14 14s14-5 14-14V16C34 7 29 2 20 2z" fill="${ACC}" stroke="${INK}" stroke-width="2.5"/>
+    <path d="M10 22c0-3 4-6 10-6s10 3 10 6l-2 8H12z" fill="#2b3a42"/>
+    <rect x="11" y="33" width="18" height="17" rx="3" fill="${PAPER}" opacity=".9"/>
+    <path d="M12 54h16l1 6c-3 2-6 3-9 3s-6-1-9-3z" fill="#2b3a42"/>
+    <circle cx="11" cy="6" r="2.2" fill="#fff6b0"/><circle cx="29" cy="6" r="2.2" fill="#fff6b0"/></svg>`},
+  bike: {w: 28, h: 64, rot: true, anchor: 'c', svg: `<svg viewBox="0 0 28 64">
+    <rect x="10" y="2" width="8" height="20" rx="4" fill="${INK}"/><rect x="10" y="42" width="8" height="20" rx="4" fill="${INK}"/>
+    <rect x="12.5" y="14" width="3" height="36" rx="1.5" fill="${ACC}" stroke="${INK}" stroke-width="1.5"/>
+    <path d="M8 26l-5-7M20 26l5-7" stroke="${INK}" stroke-width="3" stroke-linecap="round"/>
+    <rect x="2" y="16" width="24" height="3.5" rx="1.75" fill="${INK}"/>
+    <ellipse cx="14" cy="34" rx="7" ry="8.5" fill="${ACC}" stroke="${INK}" stroke-width="2.5"/>
+    <circle cx="14" cy="31" r="5" fill="${PAPER}" stroke="${INK}" stroke-width="2.5"/></svg>`},
+  person: {w: 44, h: 44, rot: false, anchor: 'c', svg: `<svg viewBox="0 0 44 44">
+    <circle cx="22" cy="22" r="19" fill="${ACC}" stroke="${INK}" stroke-width="3"/><circle cx="22" cy="14" r="4.3" fill="${PAPER}"/>
+    <path d="M22 20v10M22 22l-6 5M22 22l6 4M22 30l-5 8M22 30l5 8" stroke="${PAPER}" stroke-width="3.2" stroke-linecap="round" fill="none"/></svg>`},
+  pin: {w: 36, h: 48, rot: false, anchor: 'b', svg: `<svg viewBox="0 0 36 48">
+    <path d="M18 46S3 28 3 16a15 15 0 0130 0c0 12-15 30-15 30z" fill="${ACC}" stroke="${INK}" stroke-width="3"/>
+    <circle cx="18" cy="16" r="5.5" fill="${PAPER}" stroke="${INK}" stroke-width="2.5"/></svg>`},
+};
 const carEl = document.createElement('div');
 carEl.className = 'car idle';
-carEl.innerHTML = `<i class="ring"></i><i class="ring b"></i><div class="turn">${CAR}</div>`;
+carEl.innerHTML = '<i class="ring"></i><i class="ring b"></i><div class="turn"></div>';
 const turn = carEl.querySelector('.turn');
+let cur = null;
+function setIcon(name) {
+  if (!ICON[name]) name = 'car';
+  if (name === cur) return;
+  cur = name;
+  const i = ICON[name];
+  turn.innerHTML = i.svg;
+  Object.assign(carEl.style, {width: i.w + 'px', height: i.h + 'px', marginLeft: -i.w / 2 + 'px', marginTop: (i.anchor === 'b' ? -i.h : -i.h / 2) + 'px'});
+  carEl.style.setProperty('--ry', i.anchor === 'b' ? '100%' : '50%');
+  turn.style.transform = i.rot ? `rotate(${rot}deg)` : '';
+}
 const car = L.marker([0, 0], {icon: L.divIcon({html: carEl, className: 'car-marker', iconSize: [0, 0]}), zIndexOffset: 1000, interactive: false});
+const trail = L.polyline([], {color: ACC, weight: 4, opacity: .85, lineCap: 'round', lineJoin: 'round', className: 'trail'}).addTo(map);
 
 let route = [], cum = [], follow = true, prev = null, rot = 0, last, first = true, doneLine, halo, base;
+rot = 0;
 const rad = Math.PI / 180;
 function dist(a, b) {
   const h = Math.sin((b[0] - a[0]) * rad / 2) ** 2 + Math.cos(a[0] * rad) * Math.cos(b[0] * rad) * Math.sin((b[1] - a[1]) * rad / 2) ** 2;
@@ -106,6 +137,7 @@ function bearing(a, b) {
   return Math.atan2(y, x) / rad;
 }
 function head(to) {  // shortest turn, never spins the long way round
+  if (!ICON[cur].rot) return;
   rot += ((to - rot + 540) % 360) - 180;
   turn.style.transform = `rotate(${rot}deg)`;
 }
@@ -121,12 +153,17 @@ function doneCoords(frac) {  // the part of the (thinned) route already driven
 const f = (v, d = 0) => v == null ? '–' : v.toFixed(d);
 function render(s) {
   last = s;
+  document.body.classList.toggle('track', s.kind === 'live');
+  setIcon(s.icon);
   $('fill').style.width = s.done_km != null ? Math.min(100, s.done_km / s.total_km * 100) + '%' : s.ended ? '100%' : '0';
   if (s.done_km != null && route.length) doneLine.setLatLngs(doneCoords(s.done_km / s.total_km));
   if (s.ended && route.length) doneLine.setLatLngs(route);
   $('spd').textContent = f(s.speed_kmh); $('avg').textContent = f(s.avg_kmh);
   $('done').textContent = f(s.done_km); $('rem').textContent = f(s.remaining_km);
-  if (s.eta) {
+  if (s.kind === 'live') {
+    $('etat').textContent = s.t ? new Date(s.t * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}) : s.ended ? '🏁' : '–';
+    $('etas').textContent = s.ended ? 'encerrado' : 'última posição';
+  } else if (s.eta) {
     const e = new Date(s.eta * 1000), m = Math.max(0, Math.round((s.eta - Date.now() / 1000) / 60));
     $('etat').textContent = e.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
     $('etas').textContent = (e.toDateString() === new Date().toDateString() ? 'hoje' : e.toLocaleDateString([], {weekday: 'short'})) +
@@ -138,9 +175,13 @@ function render(s) {
     car.setLatLng(p).addTo(map);
     carEl.classList.toggle('moving', (s.speed_kmh || 0) > 3);
     carEl.classList.toggle('idle', !((s.speed_kmh || 0) > 3));
-    if (follow) first ? map.setView(p, 12) : map.panTo(p, {animate: true, duration: 1.2});
+    if (s.kind === 'live') {
+      const tl = trail.getLatLngs(), l = tl[tl.length - 1];
+      if (!l || l.lat !== p[0] || l.lng !== p[1]) { tl.push(L.latLng(p)); if (tl.length > 2000) tl.shift(); trail.setLatLngs(tl); }
+    }
+    if (follow) first ? map.setView(p, route.length ? 12 : 15) : map.panTo(p, {animate: true, duration: 1.2});
     first = false;
-  } else car.remove();
+  } else { car.remove(); trail.setLatLngs([]); }
   tick();
 }
 function tick() {
@@ -158,12 +199,15 @@ fetch('/api/trips/' + slug).then(r => r.json()).then(d => {
   route = d.route; cum = [0];
   for (let i = 1; i < route.length; i++) cum.push(cum[i - 1] + dist(route[i - 1], route[i]));
   if (d.name) { $('name').textContent = d.name; document.title = d.name + ' · track-me'; }
+  trail.setLatLngs(d.trail || []);
+  if (route.length) {
   halo = L.polyline(route, {color: '#fff', weight: 9, opacity: .85, lineCap: 'round'}).addTo(map);
   base = L.polyline(route, {color: '#1d1b18', weight: 3, opacity: .55, dashArray: '1 9', lineCap: 'round'}).addTo(map);
   doneLine = L.polyline([], {color: '#e4572e', weight: 6, lineCap: 'round', lineJoin: 'round'}).addTo(map);
   for (const [p, c] of [[route[0], 'pin'], [route[route.length - 1], 'pin end']])
     L.marker(p, {icon: L.divIcon({className: '', html: `<div class="${c}"></div>`, iconSize: [0, 0]}), interactive: false}).addTo(map);
   map.fitBounds(base.getBounds(), {padding: [40, 40]});
+  } else map.setView([-14, -52], 4);
   render(d.state);
   new EventSource('/api/trips/' + slug + '/stream').onmessage = e => render(JSON.parse(e.data));
 });

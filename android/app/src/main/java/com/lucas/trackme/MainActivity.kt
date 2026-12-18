@@ -3,44 +3,199 @@ package com.lucas.trackme
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
-    private val keys = listOf("url" to "Server URL (https://...)", "slug" to "Trip slug", "token" to "Token")
-    private val fields = mutableMapOf<String, EditText>()
+    private lateinit var prefs: SharedPreferences
+    private val icons = listOf("car" to "🚗 Carro", "person" to "🚶 Pessoa", "bike" to "🚴 Bike", "pin" to "📍 Pino")
+    private val modes = listOf("rt" to "Tempo real", "std" to "Padrão", "eco" to "Economia")
+    private val modeInfo = mapOf(
+        "rt" to "GPS a cada 3 s, envio imediato. Mais preciso, maior gasto de bateria.",
+        "std" to "GPS a cada 10 s (ou 10 m), envio imediato. Bom equilíbrio.",
+        "eco" to "GPS a cada 60 s (ou 50 m), envio em lotes de 3. Menor gasto de bateria.")
+    private lateinit var urlF: EditText
+    private lateinit var tokenF: EditText
+    private lateinit var nameF: EditText
+    private lateinit var slugF: EditText
+    private lateinit var linkCard: LinearLayout
+    private lateinit var linkT: TextView
+    private lateinit var modeT: TextView
+    private lateinit var toggle: Button
+
+    private fun dp(v: Int) = Ui.dp(this, v)
+    private fun running() = prefs.getBoolean("running", false)
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        val prefs = getSharedPreferences("cfg", 0)
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 64, 32, 32) }
-        keys.forEach { (k, hint) ->
-            fields[k] = EditText(this).apply { this.hint = hint; setText(prefs.getString(k, "")); setSingleLine() }
-            root.addView(fields[k])
+        prefs = getSharedPreferences("cfg", 0)
+        window.statusBarColor = Ui.PAPER
+        if (Build.VERSION.SDK_INT >= 23) window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(24), dp(18), dp(28)) }
+
+        root.addView(text("track-me", 34f, true))
+        root.addView(text("compartilhe sua localização ao vivo", 14f).apply { alpha = .65f; setPadding(0, 0, 0, dp(14)) })
+
+        urlF = field("https://seu-servidor", "url"); tokenF = field("token", "token", true)
+        root.addView(card("Servidor", urlF, tokenF))
+
+        nameF = field("ex.: Lucas", "name"); slugF = field("vazio = criar nova sessão", "slug")
+        val fresh = Button(this).apply {
+            text = "nova sessão"; isAllCaps = false; textSize = 12f; background = null; setTextColor(Ui.ACCENT)
+            setOnClickListener { slugF.setText(""); refresh() }
         }
-        root.addView(Button(this).apply { text = "Start"; setOnClickListener { start() } })
-        root.addView(Button(this).apply { text = "Stop"; setOnClickListener { stopService(Intent(this@MainActivity, TrackService::class.java)) } })
-        setContentView(root)
+        root.addView(card("Sessão", nameF, slugF, fresh))
+
+        root.addView(card("Ícone no mapa", chips(icons.map { it.second }, icons.indexOfFirst { it.first == prefs.getString("icon", "car") }) {
+            prefs.edit().putString("icon", icons[it].first).apply(); restartIfRunning()
+        }))
+
+        modeT = text("", 12f).apply { alpha = .75f; setPadding(0, dp(8), 0, 0) }
+        root.addView(card("Atualização", chips(modes.map { it.second }, modes.indexOfFirst { it.first == prefs.getString("mode", "std") }) {
+            prefs.edit().putString("mode", modes[it].first).apply(); refresh(); restartIfRunning()
+        }, modeT))
+
+        linkT = text("", 13f, true)
+        val share = Button(this).apply {
+            text = "compartilhar link"; isAllCaps = false; textSize = 13f; background = null; setTextColor(Ui.ACCENT)
+            setOnClickListener {
+                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link()), null))
+            }
+        }
+        linkCard = card("Link para acompanhar", linkT, share)
+        root.addView(linkCard)
+
+        toggle = Button(this).apply {
+            isAllCaps = false; textSize = 18f; typeface = Typeface.DEFAULT_BOLD; setPadding(dp(16), dp(14), dp(16), dp(18))
+            setOnClickListener { onToggle() }
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) }
+        }
+        root.addView(toggle)
+        setContentView(ScrollView(this).apply { setBackgroundColor(Ui.PAPER); addView(root) })
+        refresh()
     }
 
-    private fun start() {
-        val e = getSharedPreferences("cfg", 0).edit()
-        fields.forEach { (k, v) -> e.putString(k, v.text.toString().trim().trimEnd('/')) }
-        e.apply()
+    private fun text(t: String, size: Float, bold: Boolean = false) = TextView(this).apply {
+        text = t; textSize = size; setTextColor(Ui.INK); if (bold) typeface = Typeface.DEFAULT_BOLD
+    }
+
+    private fun field(hint: String, key: String, pw: Boolean = false) = EditText(this).apply {
+        this.hint = hint; setText(prefs.getString(key, "")); setSingleLine(); textSize = 15f; setTextColor(Ui.INK)
+        background = Ui.rect(this@MainActivity, Color.WHITE, 8); setPadding(dp(12), dp(10), dp(12), dp(10))
+        if (pw) inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) }
+    }
+
+    private fun card(title: String, vararg views: View) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = Ui.shadowed(this@MainActivity, Ui.PAPER, 14, 5)
+        setPadding(dp(14), dp(12), dp(19), dp(17))
+        addView(text(title.uppercase(), 11f, true).apply { alpha = .6f; letterSpacing = .1f })
+        views.forEach { addView(it) }
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(14) }
+    }
+
+    private fun chips(labels: List<String>, selected: Int, onPick: (Int) -> Unit): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) }
+        }
+        val items = labels.mapIndexed { i, l ->
+            TextView(this).apply {
+                text = l; textSize = 13f; gravity = Gravity.CENTER; setPadding(dp(4), dp(10), dp(4), dp(10))
+                layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { if (i > 0) leftMargin = dp(6) }
+            }
+        }
+        fun paint(sel: Int) = items.forEachIndexed { i, v ->
+            v.background = Ui.rect(this, if (i == sel) Ui.ACCENT else Ui.PAPER, 8)
+            v.setTextColor(if (i == sel) Color.WHITE else Ui.INK)
+        }
+        paint(selected.coerceAtLeast(0))
+        items.forEachIndexed { i, v -> v.setOnClickListener { paint(i); onPick(i) }; row.addView(v) }
+        return row
+    }
+
+    private fun link() = "${prefs.getString("url", "")}/t/${prefs.getString("slug", "")}"
+
+    private fun save() = prefs.edit().putString("url", urlF.text.toString().trim().trimEnd('/'))
+        .putString("token", tokenF.text.toString().trim()).putString("name", nameF.text.toString().trim())
+        .putString("slug", slugF.text.toString().trim()).apply()
+
+    private fun refresh() {
+        modeT.text = modeInfo[prefs.getString("mode", "std")]
+        val hasLink = !prefs.getString("slug", "").isNullOrEmpty() && !prefs.getString("url", "").isNullOrEmpty()
+        linkCard.visibility = if (hasLink) View.VISIBLE else View.GONE
+        linkT.text = if (hasLink) link() else ""
+        toggle.text = if (running()) "Parar" else "Iniciar"
+        toggle.setTextColor(if (running()) Ui.PAPER else Color.WHITE)
+        toggle.background = Ui.shadowed(this, if (running()) Ui.INK else Ui.ACCENT, 12, 4)
+    }
+
+    private fun onToggle() {
+        if (running()) {
+            stopService(Intent(this, TrackService::class.java))
+            prefs.edit().putBoolean("running", false).apply(); refresh(); return
+        }
+        save()
+        if (prefs.getString("url", "").isNullOrEmpty() || prefs.getString("token", "").isNullOrEmpty()) {
+            Toast.makeText(this, "Preencha servidor e token", Toast.LENGTH_SHORT).show(); return
+        }
         val need = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION)
         if (Build.VERSION.SDK_INT >= 33) need += Manifest.permission.POST_NOTIFICATIONS
         val missing = need.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isEmpty()) startForegroundService(Intent(this, TrackService::class.java))
-        else requestPermissions(missing.toTypedArray(), 1)
+        if (missing.isEmpty()) begin() else requestPermissions(missing.toTypedArray(), 1)
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
-        // Location is required; notifications may be denied (service still runs).
-        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
-            startForegroundService(Intent(this, TrackService::class.java))
+        // Location is required; notifications may be denied (the service still runs).
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) begin()
     }
+
+    /** No slug yet -> ask the server for a new plain-tracking session first. */
+    private fun begin() {
+        if (!prefs.getString("slug", "").isNullOrEmpty()) { launch(); return }
+        val url = prefs.getString("url", ""); val token = prefs.getString("token", "")
+        val name = URLEncoder.encode(prefs.getString("name", "").orEmpty().ifBlank { "Rastreio" }, "UTF-8")
+        val icon = prefs.getString("icon", "car")
+        thread {
+            try {
+                val h = URL("$url/api/trips?name=$name&icon=$icon").openConnection() as HttpURLConnection
+                h.requestMethod = "POST"; h.doOutput = true; h.connectTimeout = 8000; h.readTimeout = 8000
+                h.setRequestProperty("X-Token", token)
+                h.outputStream.use { }  // empty body = plain live tracking, no route
+                if (h.responseCode !in 200..299) throw Exception("servidor respondeu ${h.responseCode}")
+                val slug = JSONObject(h.inputStream.bufferedReader().readText()).getString("slug")
+                runOnUiThread { slugF.setText(slug); prefs.edit().putString("slug", slug).apply(); launch() }
+            } catch (e: Exception) {
+                runOnUiThread { Toast.makeText(this, "Falha ao criar sessão: ${e.message}", Toast.LENGTH_LONG).show() }
+            }
+        }
+    }
+
+    private fun launch() {
+        startForegroundService(Intent(this, TrackService::class.java))
+        prefs.edit().putBoolean("running", true).apply(); refresh()
+    }
+
+    private fun restartIfRunning() { if (running()) startForegroundService(Intent(this, TrackService::class.java)) }
 }

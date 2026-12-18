@@ -10,10 +10,13 @@ TOKEN = os.environ["TRACK_TOKEN"]
 WEB = Path(os.environ.get("WEB_DIR", Path(__file__).parent.parent / "web"))
 db = sqlite3.connect(os.environ.get("DB_PATH", "track.db"), check_same_thread=False)
 db.executescript("""
-CREATE TABLE IF NOT EXISTS trips(slug TEXT PRIMARY KEY, name TEXT, route TEXT, ended INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS trips(slug TEXT PRIMARY KEY, name TEXT, route TEXT, ended INTEGER DEFAULT 0, icon TEXT DEFAULT 'car');
 CREATE TABLE IF NOT EXISTS points(slug TEXT, t REAL, lat REAL, lon REAL, speed REAL, mode TEXT,
   UNIQUE(slug, t));
 """)
+if "icon" not in [r[1] for r in db.execute("PRAGMA table_info(trips)")]:  # DB created before icons existed
+    db.execute("ALTER TABLE trips ADD COLUMN icon TEXT DEFAULT 'car'")
+ICONS = {"car", "person", "bike", "pin"}
 app = FastAPI()
 routes = {}  # slug -> (pts, cum_m); shortcut: in-memory cache, fine for a few trips
 subs = {}  # slug -> set of asyncio.Queue
@@ -43,7 +46,7 @@ def load_route(slug):
         row = db.execute("SELECT route FROM trips WHERE slug=?", (slug,)).fetchone()
         if not row:
             raise HTTPException(404, "no such trip")
-        pts = json.loads(row[0])
+        pts = json.loads(row[0]) if row[0] else []  # no route = plain live tracking
         cum = [0.0]
         for a, b in zip(pts, pts[1:]):
             cum.append(cum[-1] + hav(a, b))
@@ -69,9 +72,9 @@ def project(pts, cum, lat, lon):
 
 def state(slug):
     pts, cum = load_route(slug)
-    ended = db.execute("SELECT ended FROM trips WHERE slug=?", (slug,)).fetchone()[0]
+    ended, icon = db.execute("SELECT ended,icon FROM trips WHERE slug=?", (slug,)).fetchone()
     total = cum[-1]
-    s = {"total_km": total / 1000, "ended": bool(ended)}
+    s = {"kind": "route" if pts else "live", "icon": icon, "ended": bool(ended), "total_km": total / 1000 if pts else None}
     first = db.execute("SELECT t FROM points WHERE slug=? ORDER BY t LIMIT 1", (slug,)).fetchone()
     last2 = db.execute("SELECT t,lat,lon,speed FROM points WHERE slug=? ORDER BY t DESC LIMIT 2", (slug,)).fetchall()
     if not first or ended:  # a finished trip stops showing the position
@@ -79,12 +82,13 @@ def state(slug):
     t, lat, lon, spd = last2[0]
     if spd is None and len(last2) == 2 and t > last2[1][0]:
         spd = hav((lat, lon), last2[1][1:3]) / (t - last2[1][0])
-    done, off = project(pts, cum, lat, lon)
-    el = t - first[0]
-    avg = done / el * 3.6 if el > 60 else None  # overall average incl. stops
-    s.update(lat=lat, lon=lon, t=t, speed_kmh=None if spd is None else spd * 3.6, avg_kmh=avg,
-             done_km=done / 1000, remaining_km=(total - done) / 1000, off_route_m=off,
-             eta=t + (total - done) / (avg / 3.6) if avg else None)
+    s.update(lat=lat, lon=lon, t=t, speed_kmh=None if spd is None else spd * 3.6)
+    if pts:
+        done, off = project(pts, cum, lat, lon)
+        el = t - first[0]
+        avg = done / el * 3.6 if el > 60 else None  # overall average incl. stops
+        s.update(avg_kmh=avg, done_km=done / 1000, remaining_km=(total - done) / 1000, off_route_m=off,
+                 eta=t + (total - done) / (avg / 3.6) if avg else None)
     return s
 
 
@@ -97,14 +101,25 @@ class Pt(BaseModel):
 
 class Batch(BaseModel):
     points: list[Pt]
+    icon: str | None = None
+
+
+@app.get("/api/trips")
+async def list_trips(x_token: str = Header(None)):
+    auth(x_token)  # slugs are the secret links, so only the admin token may list them
+    out = [{"slug": slug, "name": name, **state(slug)} for slug, name in db.execute("SELECT slug,name FROM trips")]
+    return sorted(out, key=lambda x: (x["ended"], -(x.get("t") or 0)))
 
 
 @app.post("/api/trips")
-async def create_trip(request: Request, name: str = "", x_token: str = Header(None)):
+async def create_trip(request: Request, name: str = "", icon: str = "car", x_token: str = Header(None)):
     auth(x_token)
-    pts = parse_gpx(await request.body())
+    if icon not in ICONS:
+        raise HTTPException(400, "bad icon")
+    body = await request.body()  # GPX = planned route; empty body = plain live tracking
+    pts = parse_gpx(body) if body.strip() else None
     slug = secrets.token_urlsafe(12)
-    db.execute("INSERT INTO trips(slug,name,route) VALUES(?,?,?)", (slug, name, json.dumps(pts)))
+    db.execute("INSERT INTO trips(slug,name,route,icon) VALUES(?,?,?,?)", (slug, name, json.dumps(pts) if pts else None, icon))
     db.commit()
     return {"slug": slug, "path": f"/t/{slug}"}
 
@@ -113,6 +128,8 @@ async def create_trip(request: Request, name: str = "", x_token: str = Header(No
 async def add_points(slug: str, b: Batch, x_token: str = Header(None)):
     auth(x_token)
     load_route(slug)
+    if b.icon in ICONS:
+        db.execute("UPDATE trips SET icon=? WHERE slug=?", (b.icon, slug))
     db.executemany("INSERT OR IGNORE INTO points(slug,t,lat,lon,speed) VALUES(?,?,?,?,?)",
                    [(slug, p.t, p.lat, p.lon, p.speed) for p in b.points])
     db.commit()
@@ -139,7 +156,10 @@ async def get_trip(slug: str):
     pts, cum = load_route(slug)
     step = max(1, len(pts) // 4000)  # thin the line for the browser; stats use the full route
     name = db.execute("SELECT name FROM trips WHERE slug=?", (slug,)).fetchone()[0]
-    return {"name": name, "route": pts[::step] + ([pts[-1]] if (len(pts) - 1) % step else []), "state": state(slug)}
+    s = state(slug)
+    trail = [] if s["ended"] or s["kind"] == "route" else [list(r) for r in db.execute(
+        "SELECT lat,lon FROM (SELECT t,lat,lon FROM points WHERE slug=? ORDER BY t DESC LIMIT 500) ORDER BY t", (slug,))]
+    return {"name": name, "trail": trail, "route": pts[::step] + ([pts[-1]] if (len(pts) - 1) % step else []), "state": s}
 
 
 @app.get("/api/trips/{slug}/stream")
@@ -161,6 +181,11 @@ async def stream(slug: str):
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.get("/")
+async def home():
+    return FileResponse(WEB / "home.html")
 
 
 @app.get("/t/{slug}")

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="pt-BR"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>track-me</title>
+<style>
+:root{--ink:#1d1b18;--paper:#f6f0e4;--accent:#e4572e;--ok:#3f9d5a;--warn:#e3a21a;--bad:#c23b3b}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--paper);color:var(--ink);font-family:ui-rounded,"SF Pro Rounded",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:620px;margin:0 auto;padding:28px 16px 60px}
+h1{font-size:38px;letter-spacing:-.03em;margin:0 0 2px;display:flex;align-items:center;gap:10px}
+h1 i{display:inline-block;width:34px;height:12px;border-radius:6px;background:var(--ink);position:relative}
+h1 i::after{content:"";position:absolute;left:0;top:0;bottom:0;width:60%;border-radius:6px;background:var(--accent)}
+.sub{opacity:.65;font-size:14px;margin:0 0 22px}
+h2{font-size:11px;text-transform:uppercase;letter-spacing:.1em;opacity:.6;margin:26px 0 10px}
+a.trip{display:block;color:inherit;text-decoration:none;background:var(--paper);border:2px solid var(--ink);border-radius:14px;
+  box-shadow:5px 5px 0 var(--ink);padding:12px 16px 14px;margin:0 5px 16px 0;transition:transform .12s,box-shadow .12s}
+a.trip:hover{transform:translate(2px,2px);box-shadow:3px 3px 0 var(--ink)}
+.row{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.name{font-weight:700;font-size:17px}
+.st{font-size:12px;opacity:.8;white-space:nowrap;display:flex;align-items:center;gap:6px}
+.st i{width:8px;height:8px;border-radius:50%}
+.live .st i{animation:p 1.6s infinite}@keyframes p{50%{opacity:.3}}
+.road{position:relative;height:12px;background:var(--ink);border-radius:6px;margin:12px 0 6px;overflow:hidden}
+.road b{position:absolute;left:0;top:0;bottom:0;background:var(--accent);border-radius:6px}
+.meta{display:flex;justify-content:space-between;font-size:12px;opacity:.8}
+.ended{opacity:.6}.ended a.trip{box-shadow:3px 3px 0 var(--ink)}
+form{display:flex;gap:8px;margin:0 0 18px}form[hidden]{display:none}
+input{flex:1;font:inherit;padding:9px 12px;border:2px solid var(--ink);border-radius:8px;background:#fff}
+button{font:700 14px inherit;font-family:inherit;padding:9px 14px;border:2px solid var(--ink);border-radius:8px;background:var(--accent);color:#fff;cursor:pointer;box-shadow:3px 3px 0 var(--ink)}
+.empty{opacity:.6;padding:30px 0;text-align:center}
+</style></head><body><main>
+<h1><i></i>track-me</h1>
+<p class="sub">viagens ao vivo</p>
+<form id="auth" hidden><input id="tok" type="password" placeholder="token" autocomplete="current-password"><button>entrar</button></form>
+<div id="list"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+function status(t) {
+  if (t.ended) return ['encerrada', '#999'];
+  if (t.t == null) return ['aguardando posição', '#999'];
+  const min = (Date.now() / 1000 - t.t) / 60;
+  return min < 2 ? ['ao vivo', 'var(--ok)'] : min < 10 ? [`visto há ${Math.round(min)} min`, 'var(--warn)'] : [`sem sinal há ${Math.round(min)} min`, 'var(--bad)'];
+}
+const EMOJI = {car: '🚗', person: '🚶', bike: '🚴', pin: '📍'};
+function card(t) {
+  const [txt, col] = status(t), live = t.total_km == null;
+  const pct = t.ended ? 100 : t.done_km != null ? Math.min(100, t.done_km / t.total_km * 100) : 0;
+  const spd = t.speed_kmh != null ? t.speed_kmh.toFixed(0) + ' km/h' : '–';
+  const road = live ? '' : `<div class="road"><b style="width:${pct}%"></b></div>`;
+  const meta = t.ended ? `<span>${live ? 'rastreio' : t.total_km.toFixed(0) + ' km'}</span><span></span>` :
+    `<span>${spd}</span><span>${live ? 'rastreio ao vivo' : t.remaining_km != null ? t.remaining_km.toFixed(0) + ' km restantes' : t.total_km.toFixed(0) + ' km'}</span>`;
+  return `<div class="${t.ended ? 'ended' : status(t)[1] === 'var(--ok)' ? 'live' : ''}"><a class="trip" href="/t/${esc(t.slug)}">
+    <div class="row"><span class="name">${EMOJI[t.icon] || ''} ${esc(t.name) || 'sem nome'}</span><span class="st"><i style="background:${col}"></i>${txt}</span></div>
+    ${road}<div class="meta" style="margin-top:${live ? 8 : 0}px">${meta}</div></a></div>`;
+}
+async function load() {
+  const token = localStorage.token;
+  if (!token) { $('auth').hidden = false; return; }
+  const r = await fetch('/api/trips', {headers: {'X-Token': token}});
+  if (r.status === 401) { localStorage.removeItem('token'); $('auth').hidden = false; return; }
+  $('auth').hidden = true;
+  const trips = await r.json(), open = trips.filter(t => !t.ended), done = trips.filter(t => t.ended);
+  $('list').innerHTML = (open.length ? open.map(card).join('') : '<div class="empty">nenhuma viagem ao vivo</div>') +
+    (done.length ? '<h2>encerradas</h2>' + done.map(card).join('') : '');
+}
+$('auth').onsubmit = e => { e.preventDefault(); localStorage.token = $('tok').value.trim(); load(); };
+load(); setInterval(load, 15000);
+</script></body></html>
