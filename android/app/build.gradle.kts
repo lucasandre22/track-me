@@ -9,8 +9,8 @@ android {
         applicationId = "com.lucas.trackme"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 1  // set by the release workflow
+        versionName = project.findProperty("versionName") as String? ?: "dev"
     }
     kotlinOptions { jvmTarget = "17" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }

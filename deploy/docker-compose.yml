@@ -1,5 +1,6 @@
 services:
   server:
+    image: ghcr.io/lucasandre22/track-me:${TRACK_ME_VERSION:-beta}
     build: { context: .., dockerfile: server/Dockerfile }
     restart: unless-stopped
     environment: [TRACK_TOKEN]

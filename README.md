@@ -16,8 +16,17 @@ Live location sharing along a GPX route: Android app -> FastAPI server -> web ma
 GitHub Actions (`android` workflow) builds `app-debug.apk` as an artifact. In the app set server URL, trip slug and token, then Start.
 Fixes are queued on the phone and uploaded in batches when there is signal.
 
+## Releases
+Push a tag `vX.Y.Z` (or `vX.Y.Z-beta.N`) and the `release` workflow builds the APK, pushes a multi-arch image
+(`ghcr.io/lucasandre22/track-me`, amd64 + arm64) and publishes a GitHub Release with the APK attached (tags with `-` are pre-releases).
+
+    git tag v0.1.0-beta.2 && git push origin v0.1.0-beta.2
+
+The APK is debug-signed with a key generated per build, so installing a newer one over an older one needs an uninstall first.
+The package is private: on the server run `docker login ghcr.io` with a token that has `read:packages`.
+
 ## Deploy (OCI, Ubuntu)
 Open ports 80/443 in the VCN security list **and** the instance iptables (Oracle images reject all but 22).
 
     cd deploy && cp .env.example .env   # set DOMAIN (A record -> server IP) and TRACK_TOKEN
-    docker compose up -d --build
+    docker compose pull && docker compose up -d     # or: docker compose up -d --build to build locally
