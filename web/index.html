@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="pt-BR"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>track-me</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+html,body{margin:0;height:100%;font-family:system-ui,sans-serif}
+#map{position:absolute;inset:0 0 96px 0}
+#stats{position:absolute;bottom:0;left:0;right:0;height:96px;display:grid;grid-template-columns:repeat(3,1fr);gap:4px 8px;padding:8px;box-sizing:border-box;background:#111;color:#eee;font-size:14px}
+#stats b{display:block;font-size:20px}
+#status{grid-column:1/-1;color:#aaa;font-size:12px}
+</style></head><body>
+<div id="map"></div>
+<div id="stats"></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const slug = location.pathname.split('/').pop();
+const map = L.map('map');
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {attribution: '© OpenStreetMap'}).addTo(map);
+let dot, last;
+const f = (v, d = 0) => v == null ? '–' : v.toFixed(d);
+function render(s) {
+  last = s;
+  if (s.lat != null) {
+    if (!dot) dot = L.circleMarker([s.lat, s.lon], {radius: 9, color: '#fff', weight: 2, fillColor: '#e53935', fillOpacity: 1}).addTo(map);
+    dot.setLatLng([s.lat, s.lon]);
+    map.panTo([s.lat, s.lon], {animate: true});
+  } else if (dot) { dot.remove(); dot = null; }
+  const eta = s.eta ? new Date(s.eta * 1000).toLocaleString([], {weekday: 'short', hour: '2-digit', minute: '2-digit'}) : '–';
+  document.getElementById('stats').innerHTML =
+    `<div>Velocidade<b>${f(s.speed_kmh)} km/h</b></div><div>Média<b>${f(s.avg_kmh)} km/h</b></div><div>ETA<b>${eta}</b></div>` +
+    `<div>Percorrido<b>${f(s.done_km)} km</b></div><div>Restante<b>${f(s.remaining_km)} km</b></div><div>Total<b>${f(s.total_km)} km</b></div>` +
+    `<div id="status"></div>`;
+  tick();
+}
+function tick() {
+  const el = document.getElementById('status');
+  if (!el || !last) return;
+  el.textContent = last.ended ? 'Viagem encerrada' : last.t ? `Visto há ${Math.max(0, Math.round((Date.now() / 1000 - last.t) / 60))} min` : 'Aguardando posição…';
+}
+setInterval(tick, 30000);
+fetch('/api/trips/' + slug).then(r => r.json()).then(d => {
+  const line = L.polyline(d.route, {color: '#1e88e5', weight: 4}).addTo(map);
+  map.fitBounds(line.getBounds());
+  render(d.state);
+  new EventSource('/api/trips/' + slug + '/stream').onmessage = e => render(JSON.parse(e.data));
+});
+</script></body></html>
