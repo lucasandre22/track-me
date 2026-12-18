@@ -32,6 +32,7 @@ button{font:700 14px inherit;font-family:inherit;padding:9px 14px;border:2px sol
 <h1><i></i>track-me</h1>
 <p class="sub">viagens ao vivo</p>
 <form id="auth" hidden><input id="tok" type="password" placeholder="token" autocomplete="current-password"><button>entrar</button></form>
+<p id="msg" class="empty" style="padding:0 0 14px;color:var(--bad)" hidden></p>
 <div id="list"></div>
 </main>
 <script>
@@ -55,16 +56,22 @@ function card(t) {
     <div class="row"><span class="name">${EMOJI[t.icon] || ''} ${esc(t.name) || 'sem nome'}</span><span class="st"><i style="background:${col}"></i>${txt}</span></div>
     ${road}<div class="meta" style="margin-top:${live ? 8 : 0}px">${meta}</div></a></div>`;
 }
-async function load() {
+async function load(tried) {
   const token = localStorage.token;
   if (!token) { $('auth').hidden = false; return; }
-  const r = await fetch('/api/trips', {headers: {'X-Token': token}});
-  if (r.status === 401) { localStorage.removeItem('token'); $('auth').hidden = false; return; }
+  let r;
+  try { r = await fetch('/api/trips', {headers: {'X-Token': token}}); }
+  catch (e) { $('msg').textContent = 'sem conexão com o servidor'; $('msg').hidden = false; return; }
+  if (r.status === 401) {
+    localStorage.removeItem('token'); $('auth').hidden = false; $('list').innerHTML = '';
+    $('msg').textContent = tried ? 'token inválido' : ''; $('msg').hidden = !tried; return;
+  }
+  $('msg').hidden = true;
   $('auth').hidden = true;
   const trips = await r.json(), open = trips.filter(t => !t.ended), done = trips.filter(t => t.ended);
   $('list').innerHTML = (open.length ? open.map(card).join('') : '<div class="empty">nenhuma viagem ao vivo</div>') +
     (done.length ? '<h2>encerradas</h2>' + done.map(card).join('') : '');
 }
-$('auth').onsubmit = e => { e.preventDefault(); localStorage.token = $('tok').value.trim(); load(); };
+$('auth').onsubmit = e => { e.preventDefault(); localStorage.token = $('tok').value.trim(); load(true); };
 load(); setInterval(load, 15000);
 </script></body></html>
