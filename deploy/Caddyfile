@@ -1,3 +1,9 @@
 {$DOMAIN} {
+	# Validate the Let's Encrypt cert over port 443 only, so port 80 can stay used by something else (e.g. apache2 on OCI).
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+	}
 	reverse_proxy server:8000
 }

@@ -137,7 +137,10 @@ class MainActivity : Activity() {
 
     private fun link() = "${prefs.getString("url", "")}/t/${prefs.getString("slug", "")}"
 
-    private fun save() = prefs.edit().putString("url", urlF.text.toString().trim().trimEnd('/'))
+    /** "host" -> "https://host"; plain http:// is blocked by Android for apps, so say so instead of failing silently. */
+    private fun cleanUrl(u: String) = u.trim().trimEnd('/').let { if (it.isEmpty() || it.contains("://")) it else "https://$it" }
+
+    private fun save() = prefs.edit().putString("url", cleanUrl(urlF.text.toString()))
         .putString("token", tokenF.text.toString().trim()).putString("name", nameF.text.toString().trim())
         .putString("slug", slugF.text.toString().trim()).apply()
 
@@ -159,6 +162,9 @@ class MainActivity : Activity() {
         save()
         if (prefs.getString("url", "").isNullOrEmpty() || prefs.getString("token", "").isNullOrEmpty()) {
             Toast.makeText(this, "Preencha servidor e token", Toast.LENGTH_SHORT).show(); return
+        }
+        if (prefs.getString("url", "")!!.startsWith("http://")) {
+            Toast.makeText(this, "Use https:// (o Android bloqueia http)", Toast.LENGTH_LONG).show(); return
         }
         val need = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION)
         if (Build.VERSION.SDK_INT >= 33) need += Manifest.permission.POST_NOTIFICATIONS
