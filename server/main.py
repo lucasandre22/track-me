@@ -138,7 +138,8 @@ async def end_trip(slug: str, x_token: str = Header(None)):
 async def get_trip(slug: str):
     pts, cum = load_route(slug)
     step = max(1, len(pts) // 4000)  # thin the line for the browser; stats use the full route
-    return {"route": pts[::step] + ([pts[-1]] if (len(pts) - 1) % step else []), "state": state(slug)}
+    name = db.execute("SELECT name FROM trips WHERE slug=?", (slug,)).fetchone()[0]
+    return {"name": name, "route": pts[::step] + ([pts[-1]] if (len(pts) - 1) % step else []), "state": state(slug)}
 
 
 @app.get("/api/trips/{slug}/stream")
