@@ -36,9 +36,12 @@ button{font:700 14px inherit;font-family:inherit;padding:9px 14px;border:2px sol
 <h1><i></i>track-me</h1>
 <p class="sub">admin · todas as viagens</p>
 <form id="auth" hidden><input id="pw" type="password" placeholder="senha de admin" autocomplete="current-password"><button>entrar</button></form>
-<div class="bar" id="bar" hidden><button class="ghost" id="chg">alterar senha</button><button class="ghost" id="out">sair</button></div>
+<div class="bar" id="bar" hidden><button id="add">nova viagem</button><button class="ghost" id="chg">alterar senha</button><button class="ghost" id="out">sair</button></div>
 <form id="pwform" hidden><input id="cur" type="password" placeholder="senha atual" autocomplete="current-password">
   <input id="new" type="password" placeholder="nova senha (mín. 8)" autocomplete="new-password" minlength="8"><button>salvar</button></form>
+<form id="tripform" hidden><input id="tname" placeholder="nome da viagem" aria-label="nome da viagem" required>
+  <input id="gpx" type="file" accept=".gpx" aria-label="arquivo GPX da rota" required><button>criar</button></form>
+<p id="made" class="hint" style="margin-top:0" hidden></p>
 <p id="msg" class="empty" style="padding:0 0 14px;color:var(--bad)" hidden></p>
 <div id="list"></div>
 </main>
@@ -49,16 +52,17 @@ function status(t) {
   if (t.ended) return ['encerrada', '#999'];
   if (t.t == null) return ['aguardando posição', '#999'];
   const min = (Date.now() / 1000 - t.t) / 60;
-  return min < 2 ? ['ao vivo', 'var(--ok)'] : min < 10 ? [`visto há ${Math.round(min)} min`, 'var(--warn)'] : [`sem sinal há ${Math.round(min)} min`, 'var(--bad)'];
+  return min < 2 ? ['ao vivo', 'var(--ok)'] : min < 6 ? [`visto há ${Math.round(min)} min`, 'var(--ok)'] : min < 10 ? [`visto há ${Math.round(min)} min`, 'var(--warn)'] : [`sem sinal há ${Math.round(min)} min`, 'var(--bad)'];
 }
 const EMOJI = {car: '🚗', person: '🚶', bike: '🚴', pin: '📍'};
 function card(t) {
   const [txt, col] = status(t), live = t.total_km == null;
   const pct = t.ended ? 100 : t.done_km != null ? Math.min(100, t.done_km / t.total_km * 100) : 0;
   const spd = t.speed_kmh != null ? t.speed_kmh.toFixed(0) + ' km/h' : '–';
+  const until = t.expires && !t.ended ? ' · até ' + new Date(t.expires * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}) : '';
   const road = live ? '' : `<div class="road"><b style="width:${pct}%"></b></div>`;
   const meta = t.ended ? `<span>${live ? 'rastreio' : t.total_km.toFixed(0) + ' km'}</span><span></span>` :
-    `<span>${spd}</span><span>${live ? 'rastreio ao vivo' : t.remaining_km != null ? t.remaining_km.toFixed(0) + ' km restantes' : t.total_km.toFixed(0) + ' km'}</span>`;
+    `<span>${spd}${until}</span><span>${live ? 'rastreio ao vivo' : t.remaining_km != null ? t.remaining_km.toFixed(0) + ' km restantes' : t.total_km.toFixed(0) + ' km'}</span>`;
   return `<div class="cw ${t.ended ? 'ended' : status(t)[1] === 'var(--ok)' ? 'live' : ''}"><a class="trip" href="/t/${esc(t.slug)}">
     <div class="row"><span class="name">${EMOJI[t.icon] || ''} ${esc(t.name) || 'sem nome'}</span><span class="st"><i style="background:${col}"></i>${txt}</span></div>
     ${road}<div class="meta" style="margin-top:${live ? 8 : 0}px">${meta}</div></a>
@@ -66,7 +70,7 @@ function card(t) {
 }
 const api = (path, opt = {}) => fetch(path, {...opt, headers: {'Content-Type': 'application/json'}});
 const say = (t, ok) => { $('msg').textContent = t; $('msg').style.color = ok ? 'var(--ok)' : 'var(--bad)'; $('msg').hidden = !t; };
-function showLogin() { $('auth').hidden = false; $('bar').hidden = true; $('pwform').hidden = true; $('list').innerHTML = ''; }
+function showLogin() { $('auth').hidden = false; $('bar').hidden = true; $('pwform').hidden = $('tripform').hidden = $('made').hidden = true; $('list').innerHTML = ''; }
 async function load() {
   let r;
   try { r = await fetch('/api/trips'); } catch (e) { say('sem conexão com o servidor'); return; }
@@ -86,6 +90,17 @@ $('auth').onsubmit = async e => {
 };
 $('out').onclick = async () => { await api('/api/admin/logout', {method: 'POST'}); say(''); showLogin(); };
 $('chg').onclick = () => { $('pwform').hidden = !$('pwform').hidden; };
+$('add').onclick = () => { $('tripform').hidden = !$('tripform').hidden; };
+$('tripform').onsubmit = async e => {
+  e.preventDefault();
+  const r = await fetch('/api/trips?name=' + encodeURIComponent($('tname').value), {method: 'POST', body: $('gpx').files[0]});
+  if (r.status === 401) { showLogin(); return; }
+  if (!r.ok) { say(r.status === 400 ? 'arquivo GPX inválido' : 'falha ao criar a viagem'); return; }
+  const t = await r.json(), url = location.origin + t.path;
+  say(''); $('tripform').reset(); $('tripform').hidden = true; $('made').hidden = false;
+  $('made').innerHTML = `Viagem criada. Link: <a href="${esc(t.path)}">${esc(url)}</a><br>Código da sessão no app: <code>${esc(t.slug)}</code>`;
+  load();
+};
 $('pwform').onsubmit = async e => {
   e.preventDefault();
   const r = await api('/api/admin/password', {method: 'POST', body: JSON.stringify({current: $('cur').value, new: $('new').value})});

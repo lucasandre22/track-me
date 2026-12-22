@@ -57,14 +57,14 @@ html,body{margin:0;height:100%;background:var(--paper);color:var(--ink);
   color:var(--ink);font:700 12px inherit;font-family:inherit;padding:7px 10px;box-shadow:3px 3px 0 var(--ink);cursor:pointer}
 #center[hidden]{display:none}
 body.track #road,body.track #sub,body.track #avgw{display:none}body.track #main{margin-bottom:2px}
-.trail{filter:drop-shadow(0 0 2px #fff)}
+.stop{width:22px;height:22px;margin:-11px 0 0 -11px;border:2px solid var(--ink);border-radius:6px;background:var(--paper);font:800 13px/18px inherit;font-family:inherit;text-align:center}
 @media (max-width:420px){.big{font-size:46px}#eta .big{font-size:28px}}
 @media (prefers-reduced-motion:reduce){.car *,.car{animation:none!important}.car-marker,#fill{transition:none}}
 </style></head><body>
 <div id="map"></div>
 <button id="center" hidden>⌖ seguir o carro</button>
 <div id="panel">
-  <div id="top"><span id="name">track-me</span><span id="status"><i id="dot"></i><span id="age">aguardando…</span></span></div>
+  <div id="top"><span id="name">track-me</span><span id="status"><i id="dot"></i><span id="age">aguardando…</span><span id="bat"></span></span></div>
   <div id="main">
     <div><div class="big"><span id="spd">–</span><small>km/h</small></div><div class="lbl">velocidade<span id="avgw"> · média <b id="avg">–</b> km/h</span></div></div>
     <div id="eta"><div class="big" id="etat">–</div><div class="lbl" id="etas">chegada</div></div>
@@ -76,7 +76,7 @@ body.track #road,body.track #sub,body.track #avgw{display:none}body.track #main{
 <script>
 const slug = location.pathname.split('/').pop();
 const $ = id => document.getElementById(id);
-const map = L.map('map', {zoomControl: false});
+const map = L.map('map', {zoomControl: false, preferCanvas: true});
 L.control.zoom({position: 'topleft'}).addTo(map);
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
   {maxZoom: 19, attribution: '© OpenStreetMap'}).addTo(map);
@@ -122,7 +122,8 @@ function setIcon(name) {
   turn.style.transform = i.rot ? `rotate(${rot}deg)` : '';
 }
 const car = L.marker([0, 0], {icon: L.divIcon({html: carEl, className: 'car-marker', iconSize: [0, 0]}), zIndexOffset: 1000, interactive: false});
-const trail = L.polyline([], {color: ACC, weight: 4, opacity: .85, lineCap: 'round', lineJoin: 'round', className: 'trail'}).addTo(map);
+const trail = L.polyline([], {color: ACC, weight: 4, opacity: .85, lineCap: 'round', lineJoin: 'round'}).addTo(map);
+const stops = L.layerGroup().addTo(map);
 
 let route = [], cum = [], follow = true, prev = null, rot = 0, last, first = true, doneLine, halo, base;
 rot = 0;
@@ -152,6 +153,7 @@ function doneCoords(frac) {  // the part of the (thinned) route already driven
 }
 const f = (v, d = 0) => v == null ? '–' : v.toFixed(d);
 function render(s) {
+  const gap = last && s.t - last.t > 600;
   last = s;
   document.body.classList.toggle('track', s.kind === 'live');
   setIcon(s.icon);
@@ -176,18 +178,31 @@ function render(s) {
     carEl.classList.toggle('moving', (s.speed_kmh || 0) > 3);
     carEl.classList.toggle('idle', !((s.speed_kmh || 0) > 3));
     if (s.kind === 'live') {
-      const tl = trail.getLatLngs(), l = tl[tl.length - 1];
-      if (!l || l.lat !== p[0] || l.lng !== p[1]) { tl.push(L.latLng(p)); if (tl.length > 2000) tl.shift(); trail.setLatLngs(tl); }
+      const tl = trail.getLatLngs();  // one array per stretch with signal; new points go on the last one
+      if (s.n > 1 || gap) reload(); else trail.addLatLng(p, Array.isArray(tl[0]) ? tl[tl.length - 1] : tl);
     }
     if (follow) first ? map.setView(p, route.length ? 12 : 15) : map.panTo(p, {animate: true, duration: 1.2});
     first = false;
-  } else { car.remove(); trail.setLatLngs([]); }
+  } else { car.remove(); trail.setLatLngs([]); stops.clearLayers(); }
+  $('bat').textContent = s.bat == null ? '' : `${s.chg ? '⚡' : '🔋'} ${s.bat}%`;
+  $('bat').style.color = s.bat <= 15 && !s.chg ? 'var(--bad)' : '';
   tick();
 }
+const dur = sec => { const m = Math.round(sec / 60); return m < 60 ? m + ' min' : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}`; };
+function drawPath(d) {
+  trail.setLatLngs(d.trail);
+  stops.clearLayers();
+  for (const [lat, lon, t, sec] of d.stops) {
+    const txt = `Parado ${dur(sec)} · ${new Date(t * 1000).toLocaleString([], {weekday: 'short', hour: '2-digit', minute: '2-digit'})}`;
+    L.marker([lat, lon], {title: txt, icon: L.divIcon({className: '', html: '<div class="stop">P</div>', iconSize: [0, 0]})}).bindPopup(txt).addTo(stops);
+  }
+}
+const get = () => fetch('/api/trips/' + slug).then(r => r.ok ? r.json() : Promise.reject(r.status));
+const reload = () => get().then(drawPath).catch(() => {});  // offline: the next reload catches up
 function tick() {
   if (!last) return;
   const min = last.t ? (Date.now() / 1000 - last.t) / 60 : null;
-  $('dot').style.background = last.ended ? '#999' : min == null ? '#999' : min < 2 ? 'var(--ok)' : min < 10 ? 'var(--warn)' : 'var(--bad)';
+  $('dot').style.background = last.ended ? '#999' : min == null ? '#999' : min < 6 ? 'var(--ok)' : min < 10 ? 'var(--warn)' : 'var(--bad)';
   $('age').textContent = last.ended ? 'viagem encerrada' : min == null ? 'aguardando posição…' :
     min < 1 ? 'ao vivo' : `visto há ${Math.round(min)} min`;
 }
@@ -195,11 +210,11 @@ setInterval(tick, 10000);
 $('center').onclick = () => { follow = true; $('center').hidden = true; if (last && last.lat != null) map.panTo([last.lat, last.lon]); };
 map.on('dragstart', () => { follow = false; $('center').hidden = false; });
 
-fetch('/api/trips/' + slug).then(r => r.json()).then(d => {
+get().then(d => {
   route = d.route; cum = [0];
   for (let i = 1; i < route.length; i++) cum.push(cum[i - 1] + dist(route[i - 1], route[i]));
   if (d.name) { $('name').textContent = d.name; document.title = d.name + ' · track-me'; }
-  trail.setLatLngs(d.trail || []);
+  drawPath(d);
   if (route.length) {
   halo = L.polyline(route, {color: '#fff', weight: 9, opacity: .85, lineCap: 'round'}).addTo(map);
   base = L.polyline(route, {color: '#1d1b18', weight: 3, opacity: .55, dashArray: '1 9', lineCap: 'round'}).addTo(map);
@@ -209,6 +224,11 @@ fetch('/api/trips/' + slug).then(r => r.json()).then(d => {
   map.fitBounds(base.getBounds(), {padding: [40, 40]});
   } else map.setView([-14, -52], 4);
   render(d.state);
-  new EventSource('/api/trips/' + slug + '/stream').onmessage = e => render(JSON.parse(e.data));
-});
+  if (d.state.ended) return;
+  const es = new EventSource('/api/trips/' + slug + '/stream');
+  let opened = false;
+  es.onopen = () => { if (opened) reload(); opened = true; };  // reconnected: fetch what was missed
+  es.onmessage = e => { const s = JSON.parse(e.data); render(s); if (s.ended) es.close(); };
+  setInterval(() => { if (!last.ended && !document.hidden) reload(); }, 300000);
+}).catch(e => { $('age').textContent = e === 404 ? 'viagem não encontrada' : 'sem conexão'; });
 </script></body></html>

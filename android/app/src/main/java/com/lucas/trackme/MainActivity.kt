@@ -2,15 +2,19 @@ package com.lucas.trackme
 
 import android.Manifest
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -23,6 +27,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -32,10 +37,11 @@ class MainActivity : Activity() {
     private lateinit var prefs: SharedPreferences
     private val icons = listOf("car" to "🚗 Carro", "person" to "🚶 Pessoa", "bike" to "🚴 Bike", "pin" to "📍 Pino")
     private val modes = listOf("rt" to "Tempo real", "std" to "Padrão", "eco" to "Economia")
+    private val spans = listOf("0" to "Até parar", "1" to "1 hora", "8" to "8 horas")
     private val modeInfo = mapOf(
         "rt" to "GPS a cada 3 s, envio imediato. Mais preciso, maior gasto de bateria.",
-        "std" to "GPS a cada 10 s (ou 10 m), envio imediato. Bom equilíbrio.",
-        "eco" to "GPS a cada 60 s (ou 50 m), envio em lotes de 3. Menor gasto de bateria.")
+        "std" to "GPS a cada 10 s, envio a cada 10 m. Bom equilíbrio.",
+        "eco" to "GPS a cada 60 s, envio agrupado (até 3 min). Menor gasto de bateria.")
     private lateinit var urlF: EditText
     private lateinit var tokenF: EditText
     private lateinit var nameF: EditText
@@ -71,6 +77,11 @@ class MainActivity : Activity() {
             setOnClickListener { slugF.setText(""); refresh() }
         }
         root.addView(card("Sessão", nameF, slugF, fresh))
+
+        root.addView(card("Duração do link", chips(spans.map { it.second }, spans.indexOfFirst { it.first == prefs.getString("hours", "0") }) {
+            prefs.edit().putString("hours", spans[it].first).apply()
+        }, text("Depois desse tempo o link deixa de mostrar a posição. Vale para novas sessões; \"até parar\" não tem limite no link.", 12f)
+            .apply { alpha = .75f; setPadding(0, dp(8), 0, 0) }))
 
         root.addView(card("Ícone no mapa", chips(icons.map { it.second }, icons.indexOfFirst { it.first == prefs.getString("icon", "car") }) {
             prefs.edit().putString("icon", icons[it].first).apply(); restartIfRunning()
@@ -145,18 +156,27 @@ class MainActivity : Activity() {
         return row
     }
 
-    override fun onResume() { super.onResume(); poll.run() }
+    override fun onResume() {
+        super.onResume()
+        if (!TrackService.alive) restartIfRunning()  // Android killed it: resume now that the app is open
+        poll.run()
+    }
     override fun onPause() { super.onPause(); tick.removeCallbacks(poll) }
 
     private fun ago(ms: Long) = ((System.currentTimeMillis() - ms) / 1000).let { if (it < 90) "${it}s" else "${it / 60} min" }
 
     private fun showStatus() {
+        prefs.getString("st_over", null)?.let {  // the service stopped itself
+            prefs.edit().remove("st_over").apply(); slugF.setText(""); refresh()
+            Toast.makeText(this, it, Toast.LENGTH_LONG).show()
+        }
         statusCard.visibility = if (running()) View.VISIBLE else View.GONE
         if (!running()) return
         val fix = prefs.getLong("st_fix", 0); val up = prefs.getLong("st_up", 0)
         val err = prefs.getString("st_err", null); val q = prefs.getInt("st_q", 0)
         statusT.text = buildString {
             append(if (fix == 0L) "GPS: aguardando sinal… (vá a céu aberto)" else "GPS: último ponto há ${ago(fix)}")
+            if (prefs.getBoolean("st_rest", false)) append(" · parado, economizando")
             append(if (up == 0L) "\nEnvio: nenhum ainda" else "\nEnvio: ok há ${ago(up)}")
             if (q > 0) append(" · $q na fila")
             if (err != null) append("\nErro: $err")
@@ -211,9 +231,11 @@ class MainActivity : Activity() {
         val url = prefs.getString("url", ""); val token = prefs.getString("token", "")
         val name = URLEncoder.encode(prefs.getString("name", "").orEmpty().ifBlank { "Rastreio" }, "UTF-8")
         val icon = prefs.getString("icon", "car")
+        val hours = prefs.getString("hours", "0").let { if (it == "0") "" else "&hours=$it" }
+        File(filesDir, "queue.jsonl").delete()  // unsent points belong to the previous session
         thread {
             try {
-                val h = URL("$url/api/trips?name=$name&icon=$icon").openConnection() as HttpURLConnection
+                val h = URL("$url/api/trips?name=$name&icon=$icon$hours").openConnection() as HttpURLConnection
                 h.requestMethod = "POST"; h.doOutput = true; h.connectTimeout = 8000; h.readTimeout = 8000
                 h.setRequestProperty("X-Token", token)
                 h.outputStream.use { }  // empty body = plain live tracking, no route
@@ -228,7 +250,11 @@ class MainActivity : Activity() {
 
     private fun launch() {
         startForegroundService(Intent(this, TrackService::class.java))
-        prefs.edit().putBoolean("running", true).apply(); refresh()
+        prefs.edit().putBoolean("running", true).remove("st_over").apply(); refresh()
+        if (prefs.getBoolean("bat_asked", false) || getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) return
+        prefs.edit().putBoolean("bat_asked", true).apply()
+        try { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) }
+        catch (e: ActivityNotFoundException) { }  // some phones lack this screen; tracking works anyway
     }
 
     private fun restartIfRunning() { if (running()) startForegroundService(Intent(this, TrackService::class.java)) }

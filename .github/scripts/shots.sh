@@ -6,6 +6,7 @@ mkdir -p shots
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 adb shell pm grant $P android.permission.ACCESS_FINE_LOCATION
 adb shell pm grant $P android.permission.POST_NOTIFICATIONS || true
+adb shell dumpsys deviceidle whitelist +$P  # skips the battery-optimization dialog
 shot() { adb exec-out screencap -p > "shots/$1.png"; }
 adb shell am start -n $P/.MainActivity; sleep 5
 shot 1-inicial
@@ -18,14 +19,15 @@ cat > cfg.xml <<'XML'
 <string name="name">Lucas</string>
 <string name="slug">Ab3dEf9GhIjK</string>
 <string name="icon">bike</string>
-<string name="mode">eco</string>
+<string name="mode">std</string>
 </map>
 XML
 adb push cfg.xml /data/local/tmp/cfg.xml
 adb shell "run-as $P sh -c 'mkdir -p shared_prefs && cp /data/local/tmp/cfg.xml shared_prefs/cfg.xml'"
 adb shell am start -n $P/.MainActivity; sleep 4
 shot 2-configurado
-adb shell input swipe 540 1900 540 500 300; sleep 1
+down() { for _ in 1 2 3; do adb shell input swipe 540 1900 540 400 300; sleep 1; done; }
+down
 shot 3-rolado
 adb shell uiautomator dump /sdcard/u.xml; adb pull /sdcard/u.xml u.xml
 read X Y < <(python3 - <<'PY'
@@ -35,4 +37,13 @@ a=list(map(int,m.groups())); print((a[0]+a[2])//2,(a[1]+a[3])//2)
 PY
 )
 adb shell input tap $X $Y; sleep 4
-shot 4-rodando
+down; shot 4-rodando
+at() { for _ in $(seq "$3"); do adb emu geo fix "$1" "$2"; sleep 5; done; }
+says() { adb shell uiautomator dump /sdcard/u.xml; adb pull /sdcard/u.xml u.xml; grep -q "$1" u.xml; }
+at -49.2733 -25.4284 42  # 3.5 min in one spot: must report "parado"
+shot 5-parado
+says economizando
+at -49.2733 -25.4266 16  # 200 m away: must leave the still mode
+shot 6-andando
+says 'último ponto'
+if says economizando; then echo "still mode did not end"; exit 1; fi

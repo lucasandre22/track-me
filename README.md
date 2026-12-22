@@ -8,6 +8,7 @@ Live location sharing along a GPX route: Android app -> FastAPI server -> web ma
     TRACK_TOKEN=secret python simulate.py sample.gpx http://localhost:8000   # fake drive + assertions
 
 ## Trip
+    # or "nova viagem" in the admin page
     curl -H "X-Token: $TRACK_TOKEN" -X POST --data-binary @route.gpx "https://DOMAIN/api/trips?name=Curitiba-Eunapolis"
     # -> {"slug": "...", "path": "/t/..."}  share https://DOMAIN/t/<slug>
     curl -H "X-Token: $TRACK_TOKEN" -X POST https://DOMAIN/api/trips/<slug>/end   # stops showing position
@@ -22,7 +23,8 @@ Push a tag `vX.Y.Z` (or `vX.Y.Z-beta.N`) and the `release` workflow builds the A
 
     git tag v0.1.0-beta.2 && git push origin v0.1.0-beta.2
 
-The APK is debug-signed with a key generated per build, so installing a newer one over an older one needs an uninstall first.
+The APK is signed with a fixed key (secrets `KEYSTORE_B64`, `KEYSTORE_PASSWORD`), so updates install over the old version.
+Builds from the `android` workflow use a throwaway key instead.
 The package is private: on the server run `docker login ghcr.io` with a token that has `read:packages`.
 
 ## Deploy (OCI, Ubuntu)

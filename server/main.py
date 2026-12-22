@@ -2,7 +2,8 @@ import asyncio, hashlib, json, math, os, secrets, sqlite3, time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -15,10 +16,13 @@ CREATE TABLE IF NOT EXISTS points(slug TEXT, t REAL, lat REAL, lon REAL, speed R
   UNIQUE(slug, t));
 CREATE TABLE IF NOT EXISTS admin(id INTEGER PRIMARY KEY CHECK(id=1), salt TEXT, hash TEXT);
 """)
-if "icon" not in [r[1] for r in db.execute("PRAGMA table_info(trips)")]:  # DB created before icons existed
-    db.execute("ALTER TABLE trips ADD COLUMN icon TEXT DEFAULT 'car'")
+have = [r[1] for r in db.execute("PRAGMA table_info(trips)")]
+for col, ddl in (("icon", "TEXT DEFAULT 'car'"), ("expires", "REAL"), ("bat", "INTEGER"), ("chg", "INTEGER")):
+    if col not in have:  # DB created before this column existed
+        db.execute(f"ALTER TABLE trips ADD COLUMN {col} {ddl}")
 ICONS = {"car", "person", "bike", "pin"}
 app = FastAPI()
+app.add_middleware(GZipMiddleware, minimum_size=1000)  # leaves text/event-stream alone
 routes = {}  # slug -> (pts, cum_m); shortcut: in-memory cache, fine for a few trips
 subs = {}  # slug -> set of asyncio.Queue
 sessions = {}  # sid -> (expiry, password hash it was issued for); in memory, so a restart just logs the admin out
@@ -53,11 +57,15 @@ def set_password(password):
     db.commit()
 
 
-def admin(request):
+def is_admin(request):
     """Valid session cookie issued for the *current* password; changing/resetting it logs every session out."""
     row = db.execute("SELECT hash FROM admin").fetchone()
     sess = sessions.get(request.cookies.get("sid"))
-    if not (row and sess and sess[0] > time.time() and secrets.compare_digest(sess[1], row[0])):
+    return bool(row and sess and sess[0] > time.time() and secrets.compare_digest(sess[1], row[0]))
+
+
+def admin(request):
+    if not is_admin(request):
         raise HTTPException(401, "login required")
 
 
@@ -78,8 +86,11 @@ def hav(a, b):
 
 
 def parse_gpx(data):
-    pts = [(float(e.get("lat")), float(e.get("lon"))) for e in ET.fromstring(data).iter()
-           if e.tag.rsplit("}", 1)[-1] in ("trkpt", "rtept")]
+    try:
+        pts = [(float(e.get("lat")), float(e.get("lon"))) for e in ET.fromstring(data).iter()
+               if e.tag.rsplit("}", 1)[-1] in ("trkpt", "rtept")]
+    except (ET.ParseError, TypeError, ValueError):
+        raise HTTPException(400, "not a valid GPX file")
     if len(pts) < 2:
         raise HTTPException(400, "GPX needs at least 2 track/route points")
     return pts
@@ -114,11 +125,55 @@ def project(pts, cum, lat, lon):
     return best[1], math.sqrt(best[0]) * 111195
 
 
+def over(slug):
+    """Ended by hand or past its time limit (server clock)."""
+    ended, expires = db.execute("SELECT ended,expires FROM trips WHERE slug=?", (slug,)).fetchone()
+    return bool(ended or (expires and time.time() >= expires))
+
+
+def thin(pts, step):
+    return [[round(a, 5), round(b, 5)] for a, b in pts[::step] + ([pts[-1]] if (len(pts) - 1) % step else [])]
+
+
+def path(slug):
+    """Whole track as line segments, broken where signal was lost, plus stops as [lat, lon, start, seconds]."""
+    segs, stops = [], []  # shortcut: rescans all points per page load, cache past ~50k
+    kept = last = None  # last point drawn / seen
+    anchor = near = away = None  # where a possible stop began, last point within 100 m of it, first point outside
+
+    def close():
+        if anchor and near[0] - anchor[0] >= 300:
+            stops.append([round(anchor[1], 5), round(anchor[2], 5), anchor[0], near[0] - anchor[0]])
+
+    for p in db.execute("SELECT t,lat,lon FROM points WHERE slug=? ORDER BY t", (slug,)):
+        if not last or (p[0] - last[0] > 600 and hav(last[1:], p[1:]) > 1000):
+            segs.append([])
+            kept = None
+        if not kept or hav(kept, p[1:]) >= 20:
+            kept = p[1:]
+            segs[-1].append(kept)
+        last = p
+        if away and hav(anchor[1:], p[1:]) > 100:  # second point in a row outside: really left (one alone is a stray fix)
+            close()
+            anchor = near = away
+            away = None
+        if not anchor:
+            anchor = near = p
+        elif hav(anchor[1:], p[1:]) <= 100:
+            near, away = p, None
+        else:
+            away = p
+    close()
+    step = max(1, sum(map(len, segs)) // 4000)
+    return [thin(g, step) for g in segs], stops
+
+
 def state(slug):
     pts, cum = load_route(slug)
-    ended, icon = db.execute("SELECT ended,icon FROM trips WHERE slug=?", (slug,)).fetchone()
+    icon, expires, bat, chg = db.execute("SELECT icon,expires,bat,chg FROM trips WHERE slug=?", (slug,)).fetchone()
+    ended = over(slug)
     total = cum[-1]
-    s = {"kind": "route" if pts else "live", "icon": icon, "ended": bool(ended), "total_km": total / 1000 if pts else None}
+    s = {"kind": "route" if pts else "live", "icon": icon, "ended": ended, "expires": expires, "total_km": total / 1000 if pts else None}
     first = db.execute("SELECT t FROM points WHERE slug=? ORDER BY t LIMIT 1", (slug,)).fetchone()
     last2 = db.execute("SELECT t,lat,lon,speed FROM points WHERE slug=? ORDER BY t DESC LIMIT 2", (slug,)).fetchall()
     if not first or ended:  # a finished trip stops showing the position
@@ -126,7 +181,7 @@ def state(slug):
     t, lat, lon, spd = last2[0]
     if spd is None and len(last2) == 2 and t > last2[1][0]:
         spd = hav((lat, lon), last2[1][1:3]) / (t - last2[1][0])
-    s.update(lat=lat, lon=lon, t=t, speed_kmh=None if spd is None else spd * 3.6)
+    s.update(lat=lat, lon=lon, t=t, speed_kmh=None if spd is None else spd * 3.6, bat=bat, chg=bool(chg))
     if pts:
         done, off = project(pts, cum, lat, lon)
         el = t - first[0]
@@ -146,6 +201,8 @@ class Pt(BaseModel):
 class Batch(BaseModel):
     points: list[Pt]
     icon: str | None = None
+    bat: int | None = Field(None, ge=0, le=100)  # phone battery %
+    chg: bool | None = None
 
 
 class Login(BaseModel):
@@ -209,14 +266,17 @@ async def delete_trip(slug: str, request: Request):
 
 
 @app.post("/api/trips")
-async def create_trip(request: Request, name: str = "", icon: str = "car", x_token: str = Header(None)):
-    auth(request, x_token)
+async def create_trip(request: Request, name: str = "", icon: str = "car",
+                      hours: float | None = Query(None, gt=0, le=720), x_token: str = Header(None)):
+    if not is_admin(request):  # checked first: auth() would count a token-less admin upload as a failed login
+        auth(request, x_token)
     if icon not in ICONS:
         raise HTTPException(400, "bad icon")
     body = await request.body()  # GPX = planned route; empty body = plain live tracking
     pts = parse_gpx(body) if body.strip() else None
     slug = secrets.token_urlsafe(12)
-    db.execute("INSERT INTO trips(slug,name,route,icon) VALUES(?,?,?,?)", (slug, name, json.dumps(pts) if pts else None, icon))
+    db.execute("INSERT INTO trips(slug,name,route,icon,expires) VALUES(?,?,?,?,?)",
+               (slug, name, json.dumps(pts) if pts else None, icon, time.time() + hours * 3600 if hours else None))
     db.commit()
     return {"slug": slug, "path": f"/t/{slug}"}
 
@@ -225,12 +285,16 @@ async def create_trip(request: Request, name: str = "", icon: str = "car", x_tok
 async def add_points(slug: str, b: Batch, request: Request, x_token: str = Header(None)):
     auth(request, x_token)
     load_route(slug)
+    if over(slug):
+        raise HTTPException(410, "trip is over")
+    if b.bat is not None:
+        db.execute("UPDATE trips SET bat=?,chg=? WHERE slug=?", (b.bat, b.chg, slug))
     if b.icon in ICONS:
         db.execute("UPDATE trips SET icon=? WHERE slug=?", (b.icon, slug))
     db.executemany("INSERT OR IGNORE INTO points(slug,t,lat,lon,speed) VALUES(?,?,?,?,?)",
                    [(slug, p.t, p.lat, p.lon, p.speed) for p in b.points])
     db.commit()
-    s = state(slug)
+    s = {**state(slug), "n": len(b.points)}  # n > 1 tells open pages to reload the path
     for q in subs.get(slug, ()):
         q.put_nowait(s)
     return {"ok": len(b.points)}
@@ -254,9 +318,8 @@ async def get_trip(slug: str):
     step = max(1, len(pts) // 4000)  # thin the line for the browser; stats use the full route
     name = db.execute("SELECT name FROM trips WHERE slug=?", (slug,)).fetchone()[0]
     s = state(slug)
-    trail = [] if s["ended"] or s["kind"] == "route" else [list(r) for r in db.execute(
-        "SELECT lat,lon FROM (SELECT t,lat,lon FROM points WHERE slug=? ORDER BY t DESC LIMIT 500) ORDER BY t", (slug,))]
-    return {"name": name, "trail": trail, "route": pts[::step] + ([pts[-1]] if (len(pts) - 1) % step else []), "state": s}
+    trail, stops = ([], []) if s["ended"] else path(slug)
+    return {"name": name, "trail": [] if pts else trail, "stops": stops, "route": thin(pts, step) if pts else [], "state": s}
 
 
 @app.get("/api/trips/{slug}/stream")
@@ -272,6 +335,9 @@ async def stream(slug: str):
                 try:
                     item = await asyncio.wait_for(q.get(), 15)
                 except asyncio.TimeoutError:
+                    if over(slug):  # time limit reached while the page was open
+                        yield f"data: {json.dumps(state(slug))}\n\n"
+                        return
                     yield ": ping\n\n"
                     continue
                 if item is None:  # trip deleted
