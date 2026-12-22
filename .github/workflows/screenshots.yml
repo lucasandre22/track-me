@@ -9,7 +9,12 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.7" }
-      - run: gradle -p android assembleDebug
+      - name: Build as the newest release (no update to offer) and as an old version
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          V=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=1" --jq '.[0].tag_name')
+          gradle -p android assembleDebug -PversionName="${V#v}" && cp android/app/build/outputs/apk/debug/app-debug.apk current.apk
+          gradle -p android assembleDebug -PversionName=0.0.1
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

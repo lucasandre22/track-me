@@ -3,13 +3,27 @@
 set -ex
 P=com.lucas.trackme
 mkdir -p shots
+adb install -r current.apk
+adb shell am start -n $P/.MainActivity; sleep 8
+says() { adb shell uiautomator dump /sdcard/u.xml; adb pull /sdcard/u.xml u.xml; grep -q "$1" u.xml; }
+says Servidor || says SERVIDOR
+if says baixar; then echo "offers an update to the newest version"; exit 1; fi
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 adb shell pm grant $P android.permission.ACCESS_FINE_LOCATION
 adb shell pm grant $P android.permission.POST_NOTIFICATIONS || true
 adb shell dumpsys deviceidle whitelist +$P  # skips the battery-optimization dialog
 shot() { adb exec-out screencap -p > "shots/$1.png"; }
-adb shell am start -n $P/.MainActivity; sleep 5
+adb shell am start -n $P/.MainActivity; sleep 8
 shot 1-inicial
+says baixar  # old version: the update card must show, and its button must open the download
+read X Y < <(python3 - <<'PY'
+import re
+m=re.search(r'text="baixar"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',open("u.xml").read())
+a=list(map(int,m.groups())); print((a[0]+a[2])//2,(a[1]+a[3])//2)
+PY
+)
+adb logcat -c; adb shell input tap $X $Y; sleep 3
+adb logcat -d | grep "act=android.intent.action.VIEW dat=https://github.com"
 adb shell am force-stop $P
 cat > cfg.xml <<'XML'
 <?xml version='1.0' encoding='utf-8' standalone='yes' ?>
@@ -39,7 +53,6 @@ PY
 adb shell input tap $X $Y; sleep 4
 down; shot 4-rodando
 at() { for _ in $(seq "$3"); do adb emu geo fix "$1" "$2"; sleep 5; done; }
-says() { adb shell uiautomator dump /sdcard/u.xml; adb pull /sdcard/u.xml u.xml; grep -q "$1" u.xml; }
 at -49.2733 -25.4284 42  # 3.5 min in one spot: must report "parado"
 shot 5-parado
 says economizando

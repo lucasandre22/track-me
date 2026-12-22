@@ -26,6 +26,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -51,6 +52,10 @@ class MainActivity : Activity() {
     private lateinit var toggle: Button
     private lateinit var statusCard: LinearLayout
     private lateinit var statusT: TextView
+    private lateinit var updateCard: LinearLayout
+    private lateinit var updateT: TextView
+    private var apkUrl = ""
+    private var checkedAt = 0L
     private val tick = Handler(Looper.getMainLooper())
     private val poll = object : Runnable { override fun run() { showStatus(); tick.postDelayed(this, 2000) } }
 
@@ -66,6 +71,17 @@ class MainActivity : Activity() {
 
         root.addView(text("track-me", 34f, true))
         root.addView(text("compartilhe sua localização ao vivo", 14f).apply { alpha = .65f; setPadding(0, 0, 0, dp(14)) })
+
+        updateT = text("", 13f)
+        val download = Button(this).apply {
+            text = "baixar"; isAllCaps = false; textSize = 13f; background = null; setTextColor(Ui.ACCENT)
+            setOnClickListener {
+                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl))) }
+                catch (e: ActivityNotFoundException) { Toast.makeText(context, "Nenhum navegador encontrado", Toast.LENGTH_LONG).show() }
+            }
+        }
+        updateCard = card("Nova versão disponível", updateT, download).apply { visibility = View.GONE }
+        root.addView(updateCard)
 
         urlF = field("https://seu-servidor", "url"); tokenF = field("token", "token", true)
         root.addView(card("Servidor", urlF, tokenF))
@@ -161,7 +177,30 @@ class MainActivity : Activity() {
             if (located()) restartIfRunning() else { prefs.edit().putBoolean("running", false).apply(); refresh() }
         }
         poll.run()
+        checkUpdate()
     }
+
+    /** Offers the newest GitHub release if it is not the installed one. Any failure is silent: it tries again on the next open. */
+    private fun checkUpdate() {
+        val mine = packageManager.getPackageInfo(packageName, 0).versionName
+        if (mine == "dev" || System.currentTimeMillis() - checkedAt < 3_600_000) return  // GitHub allows 60 checks/h per address
+        thread {
+            try {
+                val h = URL("https://api.github.com/repos/lucasandre22/track-me/releases?per_page=1").openConnection() as HttpURLConnection
+                h.connectTimeout = 8000; h.readTimeout = 8000
+                h.setRequestProperty("User-Agent", "track-me")  // the default one names the phone model
+                val r = JSONArray(h.inputStream.bufferedReader().use { it.readText() }).getJSONObject(0)
+                val newest = r.getString("tag_name").removePrefix("v")
+                val url = r.getJSONArray("assets").getJSONObject(0).getString("browser_download_url")
+                runOnUiThread {
+                    checkedAt = System.currentTimeMillis(); apkUrl = url
+                    updateT.text = "Versão $newest (a sua é $mine). Baixe e abra o arquivo para instalar.\nSe estiver compartilhando, abra o app de novo depois para continuar."
+                    updateCard.visibility = if (newest == mine) View.GONE else View.VISIBLE
+                }
+            } catch (e: Exception) { }
+        }
+    }
+
     override fun onPause() { super.onPause(); tick.removeCallbacks(poll) }
 
     private fun ago(ms: Long) = ((System.currentTimeMillis() - ms) / 1000).let { if (it < 90) "${it}s" else "${it / 60} min" }

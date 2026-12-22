@@ -101,6 +101,7 @@ and publishes a GitHub Release with the APK attached. A tag with `-` becomes a p
 
 Released APKs are signed with one fixed key, so updates install over the old version. It comes from the repository secrets
 `KEYSTORE_B64` and `KEYSTORE_PASSWORD`. GitHub cannot show them again: keep a backup, because losing the key means every phone must uninstall first.
+When opened, the app asks GitHub for the newest release (pre-releases included) and offers the download if it is not the installed version.
 APKs from the `android` workflow use a throwaway key and are only for testing.
 Versions up to beta.2 did not have the fixed key and need one uninstall, which clears the server, token and session code.
 

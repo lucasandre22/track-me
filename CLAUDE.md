@@ -35,6 +35,7 @@ Android
 - The significant-motion sensor fires once; `listen()` re-arms it on each entry to still mode.
 - At rest `gpsGapMs` is short on purpose, so network positions keep the heartbeat alive indoors where GPS drops.
 - Android can kill the service. It resumes when the app is opened (`onResume`), not by itself.
+- `checkUpdate()` offers the newest GitHub release to every phone, pre-releases included, taking its first asset. So keep the APK as the only asset. Builds without a version (`dev`) skip the check.
 
 Web
 - `trail` is a list of segments (the line breaks where signal was lost), not a flat list of points.
