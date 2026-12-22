@@ -38,7 +38,7 @@ cat > cfg.xml <<'XML'
 XML
 adb push cfg.xml /data/local/tmp/cfg.xml
 adb shell "run-as $P sh -c 'mkdir -p shared_prefs && cp /data/local/tmp/cfg.xml shared_prefs/cfg.xml'"
-adb shell am start -n $P/.MainActivity; sleep 4
+adb shell am start --activity-clear-task -n $P/.MainActivity; sleep 4  # the browser is still on top of the app's task
 shot 2-configurado
 down() { for _ in 1 2 3; do adb shell input swipe 540 1900 540 400 300; sleep 1; done; }
 down
