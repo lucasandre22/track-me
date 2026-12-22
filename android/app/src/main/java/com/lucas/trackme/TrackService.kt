@@ -81,9 +81,17 @@ class TrackService : Service() {
         nm.createNotificationChannel(NotificationChannel("track", "Tracking", NotificationManager.IMPORTANCE_LOW))
         val n = Notification.Builder(this, "track").setContentTitle("track-me").setContentText("Compartilhando localização · ${mode.label}")
             .setSmallIcon(android.R.drawable.ic_menu_mylocation).build()
-        if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
-        else startForeground(1, n)
         lm = getSystemService(LocationManager::class.java)
+        try {
+            if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+            else startForeground(1, n)
+        } catch (e: RuntimeException) {  // restarted by Android in the background, where location is not allowed
+            stopSelf(); return START_NOT_STICKY  // MainActivity resumes it when the app is opened
+        }
+        val slug = cfg.getString("slug", "")
+        if (cfg.getString("qslug", null) != slug) {  // unsent points of another session must not land in this one
+            queue.delete(); cfg.edit().putString("qslug", slug).apply()
+        }
         cfg.edit().remove("st_fix").remove("st_up").remove("st_err").putInt("st_q", 0).apply()
         lastUploadAt = 0L; retryAt = 0L; retryMs = 0L
         listen(false)
@@ -100,7 +108,7 @@ class TrackService : Service() {
         motion?.let { sensors.cancelTriggerSensor(onMotion, it) }
         val armed = rest && motion?.let { sensors.requestTriggerSensor(onMotion, it) } == true
         val ms = if (!rest) mode.ms else maxOf(mode.ms, if (armed) 300_000L else 60_000L)  // no sensor: look every minute
-        gpsGapMs = ms * 2 + 5000
+        gpsGapMs = if (rest) ms / 2 else ms * 2 + 5000  // at rest indoors GPS often drops: let the network heartbeat through
         lm.removeUpdates(listener)
         // GPS for accuracy, network as a fallback so it still works indoors / before the first satellite lock.
         // No minimum distance here: Android would then stay silent while the phone is still. Filter does that part.
@@ -125,6 +133,7 @@ class TrackService : Service() {
 
     private fun flush(force: Boolean = false) {
         val c = cfg
+        var retried = false
         while (true) {
             val lines = if (queue.exists()) queue.readLines().filter { it.isNotBlank() } else return
             c.edit().putInt("st_q", lines.size).apply()
@@ -132,7 +141,7 @@ class TrackService : Service() {
             val due = force || lastUploadAt == 0L || lines.size >= batchMin || System.currentTimeMillis() - lastUploadAt >= 120_000
             if (lines.isEmpty() || !due || (!force && System.currentTimeMillis() < retryAt)) return
             val batch = lines.take(200)
-            wake.acquire(30_000)  // keeps the CPU up while sending with the screen off
+            wake.acquire(40_000)  // keeps the CPU up while sending with the screen off
             try {
                 val u = URL("${c.getString("url", "")}/api/trips/${c.getString("slug", "")}/points")
                 val h = u.openConnection() as HttpURLConnection
@@ -149,7 +158,8 @@ class TrackService : Service() {
                 lastUploadAt = System.currentTimeMillis()
                 c.edit().putLong("st_up", lastUploadAt).remove("st_err").putInt("st_q", lines.size - batch.size).apply()
                 queue.writeText(lines.drop(batch.size).joinToString("") { "$it\n" })
-            } catch (e: Exception) { // offline: keep the queue, retry on next fix
+            } catch (e: Exception) { // the kept connection may have died while idle: one fresh try. Then offline: keep the queue, retry on next fix
+                if (!retried) { retried = true; continue }
                 failed("sem conexão (${e.javaClass.simpleName})"); return
             } finally { if (wake.isHeld) wake.release() }
         }

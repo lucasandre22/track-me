@@ -27,7 +27,6 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
-import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -158,7 +157,9 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (!TrackService.alive) restartIfRunning()  // Android killed it: resume now that the app is open
+        if (running() && !TrackService.alive) {  // Android killed it: resume now that the app is open
+            if (located()) restartIfRunning() else { prefs.edit().putBoolean("running", false).apply(); refresh() }
+        }
         poll.run()
     }
     override fun onPause() { super.onPause(); tick.removeCallbacks(poll) }
@@ -222,8 +223,10 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
         // Location is required; notifications may be denied (the service still runs).
-        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) begin()
+        if (located()) begin()
     }
+
+    private fun located() = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     /** No slug yet -> ask the server for a new plain-tracking session first. */
     private fun begin() {
@@ -232,7 +235,6 @@ class MainActivity : Activity() {
         val name = URLEncoder.encode(prefs.getString("name", "").orEmpty().ifBlank { "Rastreio" }, "UTF-8")
         val icon = prefs.getString("icon", "car")
         val hours = prefs.getString("hours", "0").let { if (it == "0") "" else "&hours=$it" }
-        File(filesDir, "queue.jsonl").delete()  // unsent points belong to the previous session
         thread {
             try {
                 val h = URL("$url/api/trips?name=$name&icon=$icon$hours").openConnection() as HttpURLConnection
