@@ -16,6 +16,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -197,7 +198,7 @@ class MainActivity : Activity() {
                     updateT.text = "Versão $newest (a sua é $mine). Baixe e abra o arquivo para instalar.\nSe estiver compartilhando, abra o app de novo depois para continuar."
                     updateCard.visibility = if (newest == mine) View.GONE else View.VISIBLE
                 }
-            } catch (e: Exception) { }
+            } catch (e: Exception) { Log.w("trackme", "update check failed: $e") }
         }
     }
 

@@ -6,6 +6,8 @@ mkdir -p shots
 adb install -r current.apk
 adb shell am start -n $P/.MainActivity; sleep 8
 says() { adb shell uiautomator dump /sdcard/u.xml; adb pull /sdcard/u.xml u.xml; grep -q "$1" u.xml; }
+curl -s https://api.github.com/rate_limit | grep -A5 '"core"'  # the emulator shares this address, and its 60 checks/h
+adb logcat -d -s trackme
 says Servidor || says SERVIDOR
 if says baixar; then echo "offers an update to the newest version"; exit 1; fi
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
@@ -14,7 +16,7 @@ adb shell pm grant $P android.permission.POST_NOTIFICATIONS || true
 adb shell dumpsys deviceidle whitelist +$P  # skips the battery-optimization dialog
 shot() { adb exec-out screencap -p > "shots/$1.png"; }
 adb shell am start -n $P/.MainActivity; sleep 8
-shot 1-inicial
+shot 1-inicial; adb logcat -d -s trackme
 says baixar  # old version: the update card must show, and its button must open the download
 read X Y < <(python3 - <<'PY'
 import re
